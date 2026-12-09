@@ -1,0 +1,2924 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3-flash-preview","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>STREET CANVAS: WANTED — Offline Graffiti &amp; Police Chase Game</title>
+  <style>
+    /* ==========================================================================
+       CORE RESET & OFFLINE URBAN STYLING (ZERO EXTERNAL DEPENDENCIES)
+       ========================================================================== */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0e14;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: #f1f5f9;
+    }
+
+    #game-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    canvas#gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #141821;
+    }
+
+    /* Siren edge glow overlay when wanted */
+    #siren-overlay {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      transition: opacity 0.25s ease;
+      box-shadow: inset 0 0 85px rgba(239, 68, 68, 0.55), inset 0 0 140px rgba(59, 130, 246, 0.45);
+      z-index: 5;
+    }
+
+    /* ==========================================================================
+       TOP-LEFT HUD: WANTED STARS, SCORE, REP & TAG COUNTER
+       ========================================================================== */
+    #hud-top-left {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .hud-panel {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 12px;
+      padding: 10px 14px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    .wanted-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .wanted-label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #94a3b8;
+      margin-right: 4px;
+    }
+
+    .star-icon {
+      width: 24px;
+      height: 24px;
+      fill: #334155;
+      stroke: #475569;
+      stroke-width: 1.5;
+      transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), fill 0.2s ease;
+    }
+
+    .star-icon.active {
+      fill: #fbbf24;
+      stroke: #f59e0b;
+      filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.85));
+      transform: scale(1.12);
+    }
+
+    .star-icon.evading {
+      fill: #60a5fa;
+      stroke: #3b82f6;
+      filter: drop-shadow(0 0 6px rgba(59, 130, 246, 0.8));
+      animation: pulseEvade 0.8s infinite alternate;
+    }
+
+    @keyframes pulseEvade {
+      from { opacity: 0.45; transform: scale(0.95); }
+      to { opacity: 1; transform: scale(1.1); }
+    }
+
+    #evade-bar-wrap {
+      margin-top: 6px;
+      display: none;
+    }
+
+    .evade-text {
+      font-size: 11px;
+      font-weight: 700;
+      color: #60a5fa;
+      margin-bottom: 3px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    #evade-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #3b82f6, #38bdf8);
+      border-radius: 999px;
+      transition: width 0.1s linear;
+    }
+
+    .stats-grid {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+    }
+
+    .stat-item {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .stat-title {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #94a3b8;
+      font-weight: 700;
+    }
+
+    .stat-value {
+      font-size: 18px;
+      font-weight: 800;
+      color: #f8fafc;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-value.accent {
+      color: #34d399;
+    }
+
+    /* ==========================================================================
+       TOP-RIGHT HUD: MINIMAP & AUDIO/SAVE CONTROLS
+       ========================================================================== */
+    #hud-top-right {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 10px;
+      z-index: 10;
+    }
+
+    .minimap-box {
+      background: rgba(15, 23, 42, 0.88);
+      border: 2px solid rgba(148, 163, 184, 0.3);
+      border-radius: 14px;
+      padding: 6px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+    }
+
+    canvas#minimapCanvas {
+      display: block;
+      width: 164px;
+      height: 164px;
+      border-radius: 9px;
+      background: #0f172a;
+    }
+
+    .top-buttons {
+      display: flex;
+      gap: 8px;
+    }
+
+    .hud-btn {
+      background: rgba(15, 23, 42, 0.88);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 10px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hud-btn:hover {
+      background: rgba(30, 41, 59, 0.95);
+      border-color: #38bdf8;
+      transform: translateY(-1px);
+    }
+
+    .hud-btn:active {
+      transform: translateY(0);
+    }
+
+    /* ==========================================================================
+       BOTTOM HUD: STAMINA BAR (SHIFT SPRINT) & SPRAY CAN PALETTE
+       ========================================================================== */
+    #hud-bottom {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      z-index: 10;
+      width: min(94vw, 540px);
+      pointer-events: none;
+    }
+
+    #action-banner {
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 999px;
+      padding: 6px 16px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #e0f2fe;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    #action-banner.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .bottom-deck {
+      width: 100%;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 14px;
+      padding: 10px 16px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: auto;
+    }
+
+    .stamina-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .stamina-label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      color: #cbd5e1;
+      white-space: nowrap;
+      min-width: 118px;
+    }
+
+    .stamina-track {
+      flex: 1;
+      height: 10px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    #stamina-fill {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #10b981, #34d399);
+      border-radius: 999px;
+      transition: width 0.06s linear, background 0.2s ease;
+    }
+
+    #stamina-fill.exhausted {
+      background: linear-gradient(90deg, #ef4444, #f97316);
+    }
+
+    .palette-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .swatches {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatch-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 2px solid rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      position: relative;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 900;
+      color: #0f172a;
+      text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+    }
+
+    .swatch-btn.selected {
+      transform: scale(1.16);
+      border-color: #ffffff;
+      box-shadow: 0 0 12px rgba(255, 255, 255, 0.65);
+    }
+
+    .controls-hint {
+      font-size: 11px;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+
+    kbd {
+      background: #1e293b;
+      border: 1px solid #475569;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 10px;
+      font-weight: 800;
+      color: #f8fafc;
+      font-family: inherit;
+    }
+
+    /* ==========================================================================
+       FLOATING NOTIFICATIONS (RANDOM WANTED ALERT, ESCAPED, TAG COMPLETE)
+       ========================================================================== */
+    #toast-container {
+      position: absolute;
+      top: 96px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      z-index: 15;
+      pointer-events: none;
+    }
+
+    .toast-msg {
+      padding: 8px 18px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      animation: toastPop 2.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .toast-alert {
+      background: linear-gradient(135deg, #dc2626, #991b1b);
+      border: 1px solid #fca5a5;
+      color: #ffffff;
+    }
+
+    .toast-success {
+      background: linear-gradient(135deg, #059669, #065f46);
+      border: 1px solid #6ee7b7;
+      color: #ffffff;
+    }
+
+    .toast-info {
+      background: linear-gradient(135deg, #2563eb, #1e40af);
+      border: 1px solid #93c5fd;
+      color: #ffffff;
+    }
+
+    @keyframes toastPop {
+      0% { opacity: 0; transform: translateY(-14px) scale(0.92); }
+      12% { opacity: 1; transform: translateY(0) scale(1); }
+      82% { opacity: 1; transform: translateY(0) scale(1); }
+      100% { opacity: 0; transform: translateY(-10px) scale(0.96); }
+    }
+
+    /* ==========================================================================
+       MODAL OVERLAYS: START SCREEN & BUSTED / GAME OVER SCREEN
+       ========================================================================== */
+    .overlay-screen {
+      position: absolute;
+      inset: 0;
+      background: rgba(9, 13, 22, 0.84);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 30;
+      padding: 20px;
+    }
+
+    .overlay-screen.hidden {
+      display: none;
+    }
+
+    .modal-card {
+      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 20px;
+      max-width: 520px;
+      width: 100%;
+      padding: 28px 30px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+      text-align: center;
+    }
+
+    .game-badge {
+      display: inline-block;
+      background: rgba(244, 63, 94, 0.18);
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      color: #fda4af;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    .modal-title {
+      font-size: 32px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, #38bdf8, #f472b6, #fbbf24);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 10px;
+    }
+
+    .modal-title.busted {
+      background: linear-gradient(90deg, #f87171, #ef4444, #60a5fa);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .modal-desc {
+      font-size: 14px;
+      line-height: 1.55;
+      color: #cbd5e1;
+      margin-bottom: 20px;
+    }
+
+    .key-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+      text-align: left;
+    }
+
+    .key-box {
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .key-box strong {
+      display: block;
+      font-size: 12px;
+      color: #38bdf8;
+      margin-bottom: 2px;
+    }
+
+    .key-box span {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .primary-btn {
+      width: 100%;
+      padding: 14px 20px;
+      border: none;
+      border-radius: 12px;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #0f172a;
+      background: linear-gradient(90deg, #34d399, #38bdf8);
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgba(56, 189, 248, 0.35);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .primary-btn:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 12px 28px rgba(56, 189, 248, 0.5);
+    }
+
+    .offline-note {
+      margin-top: 14px;
+      font-size: 12px;
+      color: #94a3b8;
+      background: rgba(15, 23, 42, 0.6);
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px dashed rgba(148, 163, 184, 0.25);
+    }
+
+    .summary-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+
+    .summary-card {
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 12px;
+      padding: 12px 8px;
+    }
+
+    .summary-card .num {
+      font-size: 22px;
+      font-weight: 900;
+      color: #fbbf24;
+    }
+
+    .summary-card .lbl {
+      font-size: 11px;
+      color: #94a3b8;
+      text-transform: uppercase;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <!-- Main 2D Open-World City Canvas -->
+    <canvas id="gameCanvas" width="708" height="828"></canvas>
+
+    <!-- Flashing Siren Screen Border when Wanted -->
+    <div id="siren-overlay" style="opacity: 0;"></div>
+
+    <!-- Floating Dynamic Notifications -->
+    <div id="toast-container"></div>
+
+    <!-- Top-Left HUD: Wanted Level (Max 5 Stars) + Score + Murals -->
+    <div id="hud-top-left">
+      <div class="hud-panel">
+        <div class="wanted-row" id="wanted-stars-row">
+          <span class="wanted-label">Wanted</span>
+          <!-- 5 SVG Stars -->
+          <svg class="star-icon" data-star="1" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
+          <svg class="star-icon" data-star="2" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
+          <svg class="star-icon" data-star="3" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
+          <svg class="star-icon" data-star="4" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
+          <svg class="star-icon" data-star="5" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
+        </div>
+        <div id="evade-bar-wrap" style="display: none;">
+          <div class="evade-text">
+            <span>OUT OF SIGHT — EVADING</span>
+            <span id="evade-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="evade-bar-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-panel">
+        <div class="stats-grid">
+          <div class="stat-item">
+            <span class="stat-title">Score</span>
+            <span class="stat-value" id="hud-score">0</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-title">Walls Tagged</span>
+            <span class="stat-value accent" id="hud-tags">0 / 112</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top-Right HUD: Minimap + Offline Save / Sound Controls -->
+    <div id="hud-top-right">
+      <div class="minimap-box">
+        <canvas id="minimapCanvas" width="164" height="164"></canvas>
+      </div>
+      <div class="top-buttons">
+        <button class="hud-btn" id="btn-sound" title="Toggle Procedural Sound">🔊 Sound: ON</button>
+        <button class="hud-btn" id="btn-download" title="Save this HTML file to play offline anytime">💾 Save Offline</button>
+      </div>
+    </div>
+
+    <!-- Bottom HUD: Contextual Prompt, Sprint Stamina Bar, Spray Can Palette -->
+    <div id="hud-bottom">
+      <div id="action-banner">Hold <kbd>SPACE</kbd> or <kbd>E</kbd> to Spray Graffiti!</div>
+      <div class="bottom-deck">
+        <div class="stamina-row">
+          <span class="stamina-label">⚡ SPRINT [<kbd>SHIFT</kbd>]</span>
+          <div class="stamina-track">
+            <div id="stamina-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+        <div class="palette-row">
+          <div class="swatches" id="swatch-container"><button class="swatch-btn selected" title="Neon Cyan (Key 1)" style="background: linear-gradient(135deg, rgb(0, 245, 212), rgb(0, 187, 249));">1</button><button class="swatch-btn" title="Hot Magenta (Key 2)" style="background: linear-gradient(135deg, rgb(255, 0, 127), rgb(255, 190, 11));">2</button><button class="swatch-btn" title="Electric Lime (Key 3)" style="background: linear-gradient(135deg, rgb(170, 204, 0), rgb(56, 176, 0));">3</button><button class="swatch-btn" title="Solar Orange (Key 4)" style="background: linear-gradient(135deg, rgb(255, 84, 0), rgb(255, 189, 0));">4</button><button class="swatch-btn" title="Ultra Violet (Key 5)" style="background: linear-gradient(135deg, rgb(155, 93, 229), rgb(241, 91, 181));">5</button></div>
+          <div class="controls-hint">
+            Move: <kbd>WASD</kbd>/<kbd>Arrows</kbd> · Spray: <kbd>Space</kbd>/<kbd>E</kbd> · Color: <kbd>Q</kbd> or <kbd>1-5</kbd>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Start Screen Overlay -->
+    <div class="overlay-screen hidden" id="start-screen">
+      <div class="modal-card">
+        <div class="game-badge">100% Offline Single-File Game</div>
+        <h1 class="modal-title">STREET CANVAS: WANTED</h1>
+        <p class="modal-desc">
+          Explore the open-world city, bomb building walls with vibrant street art, and outrun the police!
+          If a cop spots you painting, you trigger a <strong>randomized wanted level (1 to 5 Stars max)</strong>.
+        </p>
+
+        <div class="key-grid">
+          <div class="key-box">
+            <strong>WASD / Arrow Keys</strong>
+            <span>Walk around streets &amp; alleys</span>
+          </div>
+          <div class="key-box">
+            <strong>Hold SHIFT to Sprint</strong>
+            <span>Burst of speed (uses stamina)</span>
+          </div>
+          <div class="key-box">
+            <strong>Hold SPACE or E</strong>
+            <span>Spray graffiti on marked walls</span>
+          </div>
+          <div class="key-box">
+            <strong>Q or Keys 1–5</strong>
+            <span>Switch spray paint colors</span>
+          </div>
+        </div>
+
+        <button class="primary-btn" id="btn-start">Hit the Streets</button>
+
+        <div class="offline-note">
+          💡 <strong>Play Offline Anytime:</strong> Press <kbd>Ctrl+S</kbd> (or click <em>Save Offline</em> in-game) to save this single HTML file to your computer and open it in any browser without internet.
+        </div>
+      </div>
+    </div>
+
+    <!-- Busted / Game Over Overlay -->
+    <div class="overlay-screen hidden" id="busted-screen">
+      <div class="modal-card">
+        <div class="game-badge" style="background: rgba(239,68,68,0.2); border-color: #f87171; color: #fecaca;">Police Pursuit Ended</div>
+        <h1 class="modal-title busted">BUSTED!</h1>
+        <p class="modal-desc" id="busted-reason">
+          The cops cornered you before you could lose your heat!
+        </p>
+
+        <div class="summary-stats">
+          <div class="summary-card">
+            <div class="num" id="end-score">0</div>
+            <div class="lbl">Final Score</div>
+          </div>
+          <div class="summary-card">
+            <div class="num" id="end-tags" style="color: #34d399;">0</div>
+            <div class="lbl">Walls Tagged</div>
+          </div>
+          <div class="summary-card">
+            <div class="num" id="end-stars" style="color: #f87171;">0 ★</div>
+            <div class="lbl">Max Wanted</div>
+          </div>
+        </div>
+
+        <button class="primary-btn" id="btn-restart">Escape &amp; Play Again</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * STREET CANVAS: WANTED — COMPLETE OFFLINE 2D OPEN-WORLD GRAFFITI GAME
+     * ============================================================================
+     * Architecture:
+     * 1. Procedural Web Audio Synthesizer (Spray hiss, siren wail, footsteps, chimes)
+     * 2. City World Generator (Grid of roads, sidewalks, parks, alleys, buildings)
+     * 3. Graffiti Mural Wall System (Interactive spots with multi-layer spray art)
+     * 4. Player Controller (Smooth 2D physics, Shift-Sprint stamina, collision)
+     * 5. Police AI & Randomized 1-to-5 Star Wanted System (Foot cops, cruisers, SWAT)
+     * 6. Renderer (Camera tracking, dynamic lighting/shadows, FOV cones, minimap)
+     */
+
+    (function () {
+      'use strict';
+
+      // ==========================================================================
+      // 1. PROCEDURAL WEB AUDIO ENGINE (ZERO EXTERNAL AUDIO FILES)
+      // ==========================================================================
+      class SoundEngine {
+        constructor() {
+          this.ctx = null;
+          this.muted = false;
+          this.sprayNode = null;
+          this.sprayGain = null;
+          this.sirenOsc = null;
+          this.sirenGain = null;
+          this.sirenPhase = 0;
+        }
+
+        init() {
+          if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+              this.ctx = new AudioCtx();
+              this._setupContinuousNodes();
+            }
+          }
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume();
+          }
+        }
+
+        _setupContinuousNodes() {
+          // 1. White-noise bandpass filter for aerosol spray can sound
+          const bufferSize = this.ctx.sampleRate * 2;
+          const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+          const output = noiseBuffer.getChannelData(0);
+          for (let i = 0; i < bufferSize; i++) {
+            output[i] = Math.random() * 2 - 1;
+          }
+
+          this.sprayNode = this.ctx.createBufferSource();
+          this.sprayNode.buffer = noiseBuffer;
+          this.sprayNode.loop = true;
+
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.value = 3400;
+          filter.Q.value = 1.4;
+
+          this.sprayGain = this.ctx.createGain();
+          this.sprayGain.gain.value = 0;
+
+          this.sprayNode.connect(filter);
+          filter.connect(this.sprayGain);
+          this.sprayGain.connect(this.ctx.destination);
+          this.sprayNode.start();
+
+          // 2. Police Siren Oscillator
+          this.sirenOsc = this.ctx.createOscillator();
+          this.sirenOsc.type = 'triangle';
+          this.sirenOsc.frequency.value = 650;
+
+          this.sirenGain = this.ctx.createGain();
+          this.sirenGain.gain.value = 0;
+
+          this.sirenOsc.connect(this.sirenGain);
+          this.sirenGain.connect(this.ctx.destination);
+          this.sirenOsc.start();
+        }
+
+        update(dt, isSpraying, wantedLevel, isEvading) {
+          if (!this.ctx || this.muted) {
+            if (this.sprayGain) this.sprayGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+            if (this.sirenGain) this.sirenGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+            return;
+          }
+
+          const now = this.ctx.currentTime;
+
+          // Spray hiss volume
+          const targetSpray = isSpraying ? 0.14 : 0;
+          this.sprayGain.gain.setTargetAtTime(targetSpray, now, 0.03);
+
+          // Police siren wail when wanted
+          if (wantedLevel > 0) {
+            this.sirenPhase += dt * (3.2 + wantedLevel * 0.45);
+            const freq = 680 + Math.sin(this.sirenPhase) * 210;
+            this.sirenOsc.frequency.setTargetAtTime(freq, now, 0.04);
+            const targetSirenVol = isEvading ? 0.025 : 0.055;
+            this.sirenGain.gain.setTargetAtTime(targetSirenVol, now, 0.1);
+          } else {
+            this.sirenGain.gain.setTargetAtTime(0, now, 0.1);
+          }
+        }
+
+        playTagComplete() {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          const notes = [523.25, 659.25, 783.99, 1046.5];
+          notes.forEach((freq, idx) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + idx * 0.065);
+            gain.gain.setValueAtTime(0.11, now + idx * 0.065);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.065 + 0.28);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now + idx * 0.065);
+            osc.stop(now + idx * 0.065 + 0.3);
+          });
+        }
+
+        playWantedAlert() {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          [440, 587.33, 440, 659.25].forEach((freq, idx) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+            gain.gain.setValueAtTime(0.09, now + idx * 0.08);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.18);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now + idx * 0.08);
+            osc.stop(now + idx * 0.08 + 0.2);
+          });
+        }
+
+        playBusted() {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          [320, 270, 220, 165].forEach((freq, idx) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+            gain.gain.setValueAtTime(0.12, now + idx * 0.14);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.35);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now + idx * 0.14);
+            osc.stop(now + idx * 0.14 + 0.38);
+          });
+        }
+
+        playCanShake() {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(920, now);
+          osc.frequency.exponentialRampToValueAtTime(420, now + 0.07);
+          gain.gain.setValueAtTime(0.08, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.09);
+        }
+
+        toggleMute() {
+          this.muted = !this.muted;
+          return this.muted;
+        }
+      }
+
+      // ==========================================================================
+      // 2. GAME CONFIGURATION & SPRAY PALETTES
+      // ==========================================================================
+      const CONFIG = {
+        WORLD_WIDTH: 3400,
+        WORLD_HEIGHT: 3400,
+        BLOCK_SIZE: 460,
+        ROAD_WIDTH: 120,
+        SIDEWALK_WIDTH: 22,
+        PLAYER_RADIUS: 15,
+        WALK_SPEED: 205,
+        SPRINT_SPEED: 355,
+        MAX_STAMINA: 100,
+        STAMINA_DRAIN_RATE: 34,   // per second while sprinting
+        STAMINA_REGEN_RATE: 24,   // per second while not sprinting
+        SPRAY_RANGE: 64,
+        MAX_WANTED_STARS: 5,      // Strict maximum of 5 stars
+        EVADE_DURATION: 9.0       // Seconds out of police sight to lose stars
+      };
+
+      const SPRAY_COLORS = [
+        { name: 'Neon Cyan',   primary: '#00f5d4', secondary: '#00bbf9', accent: '#ffffff' },
+        { name: 'Hot Magenta', primary: '#ff007f', secondary: '#ffbe0b', accent: '#ffffff' },
+        { name: 'Electric Lime',primary: '#aacc00', secondary: '#38b000', accent: '#ffff3f' },
+        { name: 'Solar Orange',primary: '#ff5400', secondary: '#ffbd00', accent: '#ffffff' },
+        { name: 'Ultra Violet',primary: '#9b5de5', secondary: '#f15bb5', accent: '#00f5d4' }
+      ];
+
+      // ==========================================================================
+      // 3. DOM ELEMENTS & CANVAS SETUP
+      // ==========================================================================
+      const canvas = document.getElementById('gameCanvas');
+      const ctx = canvas.getContext('2d');
+      const minimapCanvas = document.getElementById('minimapCanvas');
+      const mctx = minimapCanvas.getContext('2d');
+
+      const sirenOverlay = document.getElementById('siren-overlay');
+      const toastContainer = document.getElementById('toast-container');
+      const actionBanner = document.getElementById('action-banner');
+      const staminaFill = document.getElementById('stamina-fill');
+      const hudScore = document.getElementById('hud-score');
+      const hudTags = document.getElementById('hud-tags');
+      const starIcons = Array.from(document.querySelectorAll('.star-icon'));
+      const evadeBarWrap = document.getElementById('evade-bar-wrap');
+      const evadeBarFill = document.getElementById('evade-bar-fill');
+      const evadePct = document.getElementById('evade-pct');
+      const swatchContainer = document.getElementById('swatch-container');
+
+      const startScreen = document.getElementById('start-screen');
+      const bustedScreen = document.getElementById('busted-screen');
+      const btnStart = document.getElementById('btn-start');
+      const btnRestart = document.getElementById('btn-restart');
+      const btnSound = document.getElementById('btn-sound');
+      const btnDownload = document.getElementById('btn-download');
+
+      const sound = new SoundEngine();
+
+      function resizeCanvas() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+      }
+      window.addEventListener('resize', resizeCanvas);
+      resizeCanvas();
+
+      // ==========================================================================
+      // 4. GAME STATE
+      // ==========================================================================
+      let gameState = 'MENU'; // 'MENU' | 'PLAYING' | 'BUSTED'
+      let lastTimestamp = 0;
+
+      const keys = {};
+      let selectedColorIdx = 0;
+
+      const world = {
+        buildings: [],
+        parks: [],
+        graffitiSpots: [],
+        streetLamps: [],
+        particles: [],
+        cops: [],
+        roadCentersX: [],
+        roadCentersY: []
+      };
+
+      const player = {
+        x: 520,
+        y: 520,
+        vx: 0,
+        vy: 0,
+        angle: 0,
+        stamina: CONFIG.MAX_STAMINA,
+        exhausted: false,
+        isSprinting: false,
+        isSpraying: false,
+        walkCycle: 0,
+        score: 0,
+        tagsCompleted: 0,
+        wantedLevel: 0,       // 0 to 5 stars
+        maxWantedReached: 0,
+        evadeTimer: 0,
+        spottedRecentlyCooldown: 0
+      };
+
+      const camera = {
+        x: 0,
+        y: 0
+      };
+
+      // ==========================================================================
+      // 5. UI HELPERS (SWATCHES, TOASTS, STARS)
+      // ==========================================================================
+      function buildSwatchPalette() {
+        swatchContainer.innerHTML = '';
+        SPRAY_COLORS.forEach((col, index) => {
+          const btn = document.createElement('button');
+          btn.className = 'swatch-btn' + (index === selectedColorIdx ? ' selected' : '');
+          btn.style.background = `linear-gradient(135deg, ${col.primary}, ${col.secondary})`;
+          btn.textContent = index + 1;
+          btn.title = `${col.name} (Key ${index + 1})`;
+          btn.addEventListener('click', () => selectColor(index));
+          swatchContainer.appendChild(btn);
+        });
+      }
+
+      function selectColor(index) {
+        selectedColorIdx = ((index % SPRAY_COLORS.length) + SPRAY_COLORS.length) % SPRAY_COLORS.length;
+        const buttons = swatchContainer.querySelectorAll('.swatch-btn');
+        buttons.forEach((b, i) => b.classList.toggle('selected', i === selectedColorIdx));
+        sound.playCanShake();
+      }
+
+      function showToast(text, type = 'info') {
+        const el = document.createElement('div');
+        el.className = `toast-msg toast-${type}`;
+        el.textContent = text;
+        toastContainer.appendChild(el);
+        setTimeout(() => {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 2450);
+      }
+
+      function updateWantedHUD(isEvading) {
+        starIcons.forEach((starEl, idx) => {
+          const starNum = idx + 1;
+          starEl.classList.remove('active', 'evading');
+          if (starNum <= player.wantedLevel) {
+            starEl.classList.add(isEvading ? 'evading' : 'active');
+          }
+        });
+
+        if (player.wantedLevel > 0 && isEvading) {
+          evadeBarWrap.style.display = 'block';
+          const pct = Math.min(100, Math.round((player.evadeTimer / CONFIG.EVADE_DURATION) * 100));
+          evadeBarFill.style.width = `${pct}%`;
+          evadePct.textContent = `${pct}%`;
+        } else {
+          evadeBarWrap.style.display = 'none';
+        }
+      }
+
+      // ==========================================================================
+      // 6. PROCEDURAL CITY & GRAFFITI WALL GENERATOR
+      // ==========================================================================
+      function generateCity() {
+        world.buildings = [];
+        world.parks = [];
+        world.graffitiSpots = [];
+        world.streetLamps = [];
+        world.particles = [];
+        world.cops = [];
+        world.roadCentersX = [];
+        world.roadCentersY = [];
+
+        const step = CONFIG.BLOCK_SIZE + CONFIG.ROAD_WIDTH;
+        const cols = Math.floor((CONFIG.WORLD_WIDTH - CONFIG.ROAD_WIDTH) / step);
+        const rows = Math.floor((CONFIG.WORLD_HEIGHT - CONFIG.ROAD_WIDTH) / step);
+
+        // Record road centerlines for police patrol navigation
+        for (let c = 0; c <= cols; c++) {
+          world.roadCentersX.push(c * step + CONFIG.ROAD_WIDTH / 2);
+        }
+        for (let r = 0; r <= rows; r++) {
+          world.roadCentersY.push(r * step + CONFIG.ROAD_WIDTH / 2);
+        }
+
+        // Streetlamps at intersections
+        for (let c = 0; c <= cols; c++) {
+          for (let r = 0; r <= rows; r++) {
+            const ix = c * step;
+            const iy = r * step;
+            world.streetLamps.push({ x: ix + 14, y: iy + 14 });
+            world.streetLamps.push({ x: ix + CONFIG.ROAD_WIDTH - 14, y: iy + CONFIG.ROAD_WIDTH - 14 });
+          }
+        }
+
+        const roofPalettes = [
+          { base: '#263042', trim: '#38465e', ac: '#4b5b75' },
+          { base: '#332938', trim: '#4b3c52', ac: '#64506e' },
+          { base: '#243538', trim: '#354e52', ac: '#48686e' },
+          { base: '#382e26', trim: '#524337', ac: '#6e5a4a' },
+          { base: '#1f2937', trim: '#374151', ac: '#4b5563' }
+        ];
+
+        // Populate city blocks with either Parks or Multi-Building Alleyway Blocks
+        for (let c = 0; c < cols; c++) {
+          for (let r = 0; r < rows; r++) {
+            const bx = CONFIG.ROAD_WIDTH + c * step + CONFIG.SIDEWALK_WIDTH;
+            const by = CONFIG.ROAD_WIDTH + r * step + CONFIG.SIDEWALK_WIDTH;
+            const bw = CONFIG.BLOCK_SIZE - CONFIG.SIDEWALK_WIDTH * 2;
+            const bh = CONFIG.BLOCK_SIZE - CONFIG.SIDEWALK_WIDTH * 2;
+
+            // Make a couple of blocks into urban parks (great for cutting corners)
+            if ((c === 2 && r === 2) || (c === 4 && r === 3) || (c === 1 && r === 4)) {
+              world.parks.push({ x: bx, y: by, w: bw, h: bh });
+              continue;
+            }
+
+            // Subdivide block into 2 or 4 buildings with narrow alleyways between them!
+            const alleyGap = 46;
+            const splitVert = (c + r) % 2 === 0;
+            const splitHoriz = (c * 2 + r) % 3 !== 0;
+
+            const subRects = [];
+            if (splitVert && splitHoriz) {
+              const w1 = Math.floor(bw * 0.48) - alleyGap / 2;
+              const w2 = bw - w1 - alleyGap;
+              const h1 = Math.floor(bh * 0.48) - alleyGap / 2;
+              const h2 = bh - h1 - alleyGap;
+              subRects.push({ x: bx, y: by, w: w1, h: h1 });
+              subRects.push({ x: bx + w1 + alleyGap, y: by, w: w2, h: h1 });
+              subRects.push({ x: bx, y: by + h1 + alleyGap, w: w1, h: h2 });
+              subRects.push({ x: bx + w1 + alleyGap, y: by + h1 + alleyGap, w: w2, h: h2 });
+            } else if (splitVert) {
+              const w1 = Math.floor(bw * 0.5) - alleyGap / 2;
+              const w2 = bw - w1 - alleyGap;
+              subRects.push({ x: bx, y: by, w: w1, h: bh });
+              subRects.push({ x: bx + w1 + alleyGap, y: by, w: w2, h: bh });
+            } else {
+              const h1 = Math.floor(bh * 0.5) - alleyGap / 2;
+              const h2 = bh - h1 - alleyGap;
+              subRects.push({ x: bx, y: by, w: bw, h: h1 });
+              subRects.push({ x: bx, y: by + h1 + alleyGap, w: bw, h: h2 });
+            }
+
+            subRects.forEach((rect, idx) => {
+              const palette = roofPalettes[(c + r + idx) % roofPalettes.length];
+              // Rooftop props (AC units, skylights)
+              const props = [];
+              if (rect.w > 110 && rect.h > 110) {
+                props.push({
+                  x: rect.x + 22 + ((c * 17) % 30),
+                  y: rect.y + 22 + ((r * 19) % 30),
+                  w: 32,
+                  h: 24,
+                  type: 'ac'
+                });
+              }
+              const building = {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                palette,
+                props
+              };
+              world.buildings.push(building);
+
+              // Attach 1 or 2 Graffiti Spots on the exterior walls of each building
+              addGraffitiSpotToBuilding(building, (c + r + idx) % 4);
+              if (rect.w > 180 || rect.h > 180) {
+                addGraffitiSpotToBuilding(building, (c + r + idx + 2) % 4);
+              }
+            });
+          }
+        }
+
+        // Spawn player safely on the first road intersection
+        player.x = world.roadCentersX[1];
+        player.y = world.roadCentersY[1];
+        player.vx = 0;
+        player.vy = 0;
+        player.stamina = CONFIG.MAX_STAMINA;
+        player.exhausted = false;
+        player.score = 0;
+        player.tagsCompleted = 0;
+        player.wantedLevel = 0;
+        player.maxWantedReached = 0;
+        player.evadeTimer = 0;
+
+        // Spawn initial patrolling police officers & cruisers across the city
+        spawnInitialPatrols();
+      }
+
+      function addGraffitiSpotToBuilding(b, side) {
+        // side: 0 = top, 1 = right, 2 = bottom, 3 = left
+        const muralLength = 76;
+        if ((side === 0 || side === 2) && b.w < muralLength + 24) return;
+        if ((side === 1 || side === 3) && b.h < muralLength + 24) return;
+
+        let x1, y1, x2, y2, nx, ny;
+        if (side === 0) {
+          x1 = b.x + b.w / 2 - muralLength / 2;
+          y1 = b.y;
+          x2 = x1 + muralLength;
+          y2 = b.y;
+          nx = 0; ny = -1;
+        } else if (side === 2) {
+          x1 = b.x + b.w / 2 - muralLength / 2;
+          y1 = b.y + b.h;
+          x2 = x1 + muralLength;
+          y2 = b.y + b.h;
+          nx = 0; ny = 1;
+        } else if (side === 1) {
+          x1 = b.x + b.w;
+          y1 = b.y + b.h / 2 - muralLength / 2;
+          x2 = b.x + b.w;
+          y2 = y1 + muralLength;
+          nx = 1; ny = 0;
+        } else {
+          x1 = b.x;
+          y1 = b.y + b.h / 2 - muralLength / 2;
+          x2 = b.x;
+          y2 = y1 + muralLength;
+          nx = -1; ny = 0;
+        }
+
+        // Pre-generate decorative shapes for the mural when painted
+        const artSeed = [];
+        for (let i = 0; i < 9; i++) {
+          artSeed.push({
+            t: 0.12 + (i / 8) * 0.76,
+            r: 8 + ((i * 7) % 10),
+            offset: ((i % 3) - 1) * 4
+          });
+        }
+
+        world.graffitiSpots.push({
+          x1, y1, x2, y2,
+          cx: (x1 + x2) / 2,
+          cy: (y1 + y2) / 2,
+          nx, ny,
+          progress: 0,       // 0 to 1
+          completed: false,
+          colorScheme: SPRAY_COLORS[0],
+          artSeed
+        });
+      }
+
+      // ==========================================================================
+      // 7. POLICE AI & RANDOMIZED 1-TO-5 STAR WANTED SYSTEM
+      // ==========================================================================
+      function spawnInitialPatrols() {
+        world.cops = [];
+        // Spawn 9 regular patrol units spread across intersections away from player
+        let spawned = 0;
+        for (let i = 0; i < world.roadCentersX.length; i++) {
+          for (let j = 0; j < world.roadCentersY.length; j++) {
+            if ((i + j) % 2 !== 0) continue;
+            const px = world.roadCentersX[i];
+            const py = world.roadCentersY[j];
+            if (Math.hypot(px - player.x, py - player.y) < 420) continue;
+
+            const isCar = spawned % 3 === 0;
+            world.cops.push(createPoliceUnit(px, py, isCar ? 'car' : 'foot'));
+            spawned++;
+            if (spawned >= 10) return;
+          }
+        }
+      }
+
+      function createPoliceUnit(x, y, unitType) {
+        // unitType: 'foot' | 'car' | 'swat'
+        const dirs = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+        return {
+          x,
+          y,
+          type: unitType,
+          angle: dirs[Math.floor(Math.random() * dirs.length)],
+          patrolSpeed: unitType === 'car' ? 145 : (unitType === 'swat' ? 115 : 92),
+          chaseSpeed: unitType === 'car' ? 285 : (unitType === 'swat' ? 250 : 215),
+          fovRange: unitType === 'swat' ? 300 : (unitType === 'car' ? 275 : 235),
+          fovAngle: unitType === 'car' ? 0.68 : 0.78,
+          alerted: false,
+          turnTimer: 1.5 + Math.random() * 2.5,
+          sirenFlash: Math.random() * Math.PI * 2,
+          isReinforcement: false
+        };
+      }
+
+      /**
+       * Trigger or escalate the Wanted Level with a RANDOMIZED star count (1 to 5 max)
+       */
+      function triggerRandomizedWanted(reasonText) {
+        if (player.spottedRecentlyCooldown > 0) return;
+        player.spottedRecentlyCooldown = 3.0; // Prevent rapid multi-triggers in the same second
+
+        const prevStars = player.wantedLevel;
+        let newStars;
+
+        if (prevStars === 0) {
+          // Random initial wanted level between 1 and 5 stars!
+          // Weighted so 1-4 happen often and 5-star max happens unpredictably
+          const roll = Math.random();
+          if (roll < 0.28) newStars = 1;
+          else if (roll < 0.56) newStars = 2;
+          else if (roll < 0.78) newStars = 3;
+          else if (roll < 0.92) newStars = 4;
+          else newStars = 5;
+        } else if (prevStars < CONFIG.MAX_WANTED_STARS) {
+          // Escalate by a random +1 to +3 stars, strictly capped at 5 stars maximum
+          const boost = 1 + Math.floor(Math.random() * 3);
+          newStars = Math.min(CONFIG.MAX_WANTED_STARS, prevStars + boost);
+        } else {
+          newStars = CONFIG.MAX_WANTED_STARS;
+        }
+
+        player.wantedLevel = newStars;
+        player.maxWantedReached = Math.max(player.maxWantedReached, newStars);
+        player.evadeTimer = 0;
+
+        sound.playWantedAlert();
+        showToast(`${reasonText} — ${newStars}★ WANTED!`, 'alert');
+
+        // Spawn backup police units matching the randomized star level (up to 5 stars)
+        spawnWantedReinforcements(newStars);
+      }
+
+      function spawnWantedReinforcements(stars) {
+        const desiredCops = 8 + stars * 3; // Up to 23 active units at 5 stars
+        while (world.cops.length < desiredCops) {
+          // Pick a road intersection 550–950px away from player
+          const rx = world.roadCentersX[Math.floor(Math.random() * world.roadCentersX.length)];
+          const ry = world.roadCentersY[Math.floor(Math.random() * world.roadCentersY.length)];
+          const dist = Math.hypot(rx - player.x, ry - player.y);
+          if (dist > 480 && dist < 1100) {
+            let type = 'foot';
+            if (stars >= 4 && Math.random() < 0.5) type = 'swat';
+            else if (stars >= 2 && Math.random() < 0.55) type = 'car';
+
+            const unit = createPoliceUnit(rx, ry, type);
+            unit.alerted = true;
+            unit.isReinforcement = true;
+            world.cops.push(unit);
+          } else {
+            break;
+          }
+        }
+      }
+
+      // ==========================================================================
+      // 8. COLLISION & LINE-OF-SIGHT HELPERS
+      // ==========================================================================
+      function resolveCircleBuildingCollisions(entity, radius) {
+        // Clamp to world boundaries
+        entity.x = Math.max(radius + 8, Math.min(CONFIG.WORLD_WIDTH - radius - 8, entity.x));
+        entity.y = Math.max(radius + 8, Math.min(CONFIG.WORLD_HEIGHT - radius - 8, entity.y));
+
+        for (let i = 0; i < world.buildings.length; i++) {
+          const b = world.buildings[i];
+          const closestX = Math.max(b.x, Math.min(entity.x, b.x + b.w));
+          const closestY = Math.max(b.y, Math.min(entity.y, b.y + b.h));
+          const dx = entity.x - closestX;
+          const dy = entity.y - closestY;
+          const distSq = dx * dx + dy * dy;
+
+          if (distSq < radius * radius) {
+            const dist = Math.sqrt(distSq);
+            if (dist > 0.0001) {
+              const overlap = radius - dist;
+              entity.x += (dx / dist) * overlap;
+              entity.y += (dy / dist) * overlap;
+            } else {
+              entity.y -= radius;
+            }
+          }
+        }
+      }
+
+      function lineIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh) {
+        // Check if segment (x1,y1)-(x2,y2) intersects rectangle [rx, ry, rw, rh]
+        return (
+          segmentsIntersect(x1, y1, x2, y2, rx, ry, rx + rw, ry) ||
+          segmentsIntersect(x1, y1, x2, y2, rx + rw, ry, rx + rw, ry + rh) ||
+          segmentsIntersect(x1, y1, x2, y2, rx + rw, ry + rh, rx, ry + rh) ||
+          segmentsIntersect(x1, y1, x2, y2, rx, ry + rh, rx, ry)
+        );
+      }
+
+      function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+        const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+          (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+        return (
+          ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+          ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+        );
+      }
+
+      function hasLineOfSight(x1, y1, x2, y2) {
+        for (let i = 0; i < world.buildings.length; i++) {
+          const b = world.buildings[i];
+          // Quick bounding box rejection
+          const minX = Math.min(x1, x2);
+          const maxX = Math.max(x1, x2);
+          const minY = Math.min(y1, y2);
+          const maxY = Math.max(y1, y2);
+          if (maxX < b.x || minX > b.x + b.w || maxY < b.y || minY > b.y + b.h) continue;
+
+          if (lineIntersectsRect(x1, y1, x2, y2, b.x, b.y, b.w, b.h)) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      function normalizeAngle(a) {
+        while (a > Math.PI) a -= Math.PI * 2;
+        while (a < -Math.PI) a += Math.PI * 2;
+        return a;
+      }
+
+      // ==========================================================================
+      // 9. MAIN UPDATE LOOP
+      // ==========================================================================
+      function update(dt) {
+        if (gameState !== 'PLAYING') return;
+
+        if (player.spottedRecentlyCooldown > 0) {
+          player.spottedRecentlyCooldown = Math.max(0, player.spottedRecentlyCooldown - dt);
+        }
+
+        // --- A. Player Movement & Shift-Sprint Stamina ---
+        let moveX = 0;
+        let moveY = 0;
+        if (keys['KeyW'] || keys['ArrowUp']) moveY -= 1;
+        if (keys['KeyS'] || keys['ArrowDown']) moveY += 1;
+        if (keys['KeyA'] || keys['ArrowLeft']) moveX -= 1;
+        if (keys['KeyD'] || keys['ArrowRight']) moveX += 1;
+
+        const isMoving = moveX !== 0 || moveY !== 0;
+        if (isMoving) {
+          const len = Math.hypot(moveX, moveY);
+          moveX /= len;
+          moveY /= len;
+        }
+
+        const wantsSprint = (keys['ShiftLeft'] || keys['ShiftRight']) && isMoving;
+        if (wantsSprint && !player.exhausted && player.stamina > 0) {
+          player.isSprinting = true;
+          player.stamina = Math.max(0, player.stamina - CONFIG.STAMINA_DRAIN_RATE * dt);
+          if (player.stamina === 0) {
+            player.exhausted = true;
+            player.isSprinting = false;
+          }
+        } else {
+          player.isSprinting = false;
+          player.stamina = Math.min(CONFIG.MAX_STAMINA, player.stamina + CONFIG.STAMINA_REGEN_RATE * dt);
+          if (player.exhausted && player.stamina >= 30) {
+            player.exhausted = false;
+          }
+        }
+
+        const currentSpeed = player.isSprinting ? CONFIG.SPRINT_SPEED : CONFIG.WALK_SPEED;
+        player.vx = moveX * currentSpeed;
+        player.vy = moveY * currentSpeed;
+        player.x += player.vx * dt;
+        player.y += player.vy * dt;
+
+        resolveCircleBuildingCollisions(player, CONFIG.PLAYER_RADIUS);
+
+        if (isMoving) {
+          player.angle = Math.atan2(moveY, moveX);
+          player.walkCycle += dt * (player.isSprinting ? 16 : 10);
+        }
+
+        // Update Stamina Bar UI
+        staminaFill.style.width = `${(player.stamina / CONFIG.MAX_STAMINA) * 100}%`;
+        staminaFill.classList.toggle('exhausted', player.exhausted);
+
+        // --- B. Graffiti Wall Detection & Spray Painting ---
+        let nearestSpot = null;
+        let nearestDist = Infinity;
+
+        for (let i = 0; i < world.graffitiSpots.length; i++) {
+          const spot = world.graffitiSpots[i];
+          if (spot.completed) continue;
+          const d = Math.hypot(player.x - spot.cx, player.y - spot.cy);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearestSpot = spot;
+          }
+        }
+
+        const canSpray = nearestSpot && nearestDist <= CONFIG.SPRAY_RANGE;
+        const holdingSpray = Boolean(keys['Space'] || keys['KeyE']);
+        player.isSpraying = Boolean(canSpray && holdingSpray);
+
+        if (canSpray && !player.isSpraying) {
+          actionBanner.innerHTML = 'Hold <kbd>SPACE</kbd> or <kbd>E</kbd> to Spray Graffiti!';
+          actionBanner.classList.add('visible');
+        } else if (player.isSpraying) {
+          const pct = Math.min(100, Math.round(nearestSpot.progress * 100));
+          actionBanner.innerHTML = `Spraying Mural... <strong>${pct}%</strong>`;
+          actionBanner.classList.add('visible');
+
+          // Face the wall while spraying
+          player.angle = Math.atan2(nearestSpot.cy - player.y, nearestSpot.cx - player.x);
+          nearestSpot.colorScheme = SPRAY_COLORS[selectedColorIdx];
+          nearestSpot.progress += dt * 0.48; // ~2.1 seconds to complete a piece
+
+          // Spawn spray mist particles
+          for (let p = 0; p < 3; p++) {
+            const spread = (Math.random() - 0.5) * 28;
+            const tx = nearestSpot.cx - nearestSpot.ny * spread;
+            const ty = nearestSpot.cy + nearestSpot.nx * spread;
+            world.particles.push({
+              x: player.x + Math.cos(player.angle) * 14,
+              y: player.y + Math.sin(player.angle) * 14,
+              vx: (tx - player.x) * 3.5 + (Math.random() - 0.5) * 40,
+              vy: (ty - player.y) * 3.5 + (Math.random() - 0.5) * 40,
+              life: 0.35,
+              maxLife: 0.35,
+              size: 3 + Math.random() * 4,
+              color: Math.random() < 0.65 ? nearestSpot.colorScheme.primary : nearestSpot.colorScheme.secondary
+            });
+          }
+
+          if (nearestSpot.progress >= 1) {
+            nearestSpot.progress = 1;
+            nearestSpot.completed = true;
+            player.tagsCompleted++;
+            const bonus = 250 + player.wantedLevel * 100;
+            player.score += bonus;
+            sound.playTagComplete();
+            showToast(`Mural Tagged! +${bonus} PTS`, 'success');
+          }
+        } else {
+          actionBanner.classList.remove('visible');
+        }
+
+        // --- C. Update Particles ---
+        for (let i = world.particles.length - 1; i >= 0; i--) {
+          const pt = world.particles[i];
+          pt.x += pt.vx * dt;
+          pt.y += pt.vy * dt;
+          pt.life -= dt;
+          if (pt.life <= 0) {
+            world.particles.splice(i, 1);
+          }
+        }
+
+        // --- D. Police AI, Vision Cones & Pursuit ---
+        let anyCopSeesPlayer = false;
+
+        for (let i = 0; i < world.cops.length; i++) {
+          const cop = world.cops[i];
+          cop.sirenFlash += dt * 11;
+
+          const dx = player.x - cop.x;
+          const dy = player.y - cop.y;
+          const distToPlayer = Math.hypot(dx, dy);
+          const angleToPlayer = Math.atan2(dy, dx);
+          const angleDiff = Math.abs(normalizeAngle(angleToPlayer - cop.angle));
+
+          const inFov =
+            distToPlayer <= cop.fovRange &&
+            angleDiff <= cop.fovAngle &&
+            hasLineOfSight(cop.x, cop.y, player.x, player.y);
+
+          if (inFov) {
+            // Police see the player!
+            if (player.isSpraying) {
+              // Caught red-handed painting graffiti -> Trigger Randomized 1–5 Star Wanted!
+              cop.alerted = true;
+              anyCopSeesPlayer = true;
+              triggerRandomizedWanted('SPOTTED SPRAYING GRAFFITI');
+            } else if (player.wantedLevel > 0) {
+              // Already wanted -> Keep pursuit active & occasionally escalate stars
+              cop.alerted = true;
+              anyCopSeesPlayer = true;
+              if (Math.random() < 0.004 && player.wantedLevel < CONFIG.MAX_WANTED_STARS) {
+                triggerRandomizedWanted('COP REINFORCEMENTS CALLED');
+              }
+            }
+          }
+
+          // Pursuit vs Patrol Behavior
+          if (player.wantedLevel > 0 && (cop.alerted || distToPlayer < 460)) {
+            cop.alerted = true;
+
+            // Speed scales with wanted star rating (1 to 5 stars)
+            const starMultiplier = 1 + (player.wantedLevel - 1) * 0.065;
+            const speed = cop.chaseSpeed * starMultiplier;
+
+            // Steer toward player (with slight obstacle avoidance feelers)
+            let targetAngle = angleToPlayer;
+            const lookAhead = 34;
+            const probeX = cop.x + Math.cos(targetAngle) * lookAhead;
+            const probeY = cop.y + Math.sin(targetAngle) * lookAhead;
+
+            if (!hasLineOfSight(cop.x, cop.y, probeX, probeY)) {
+              // Try steering left or right around building corners
+              const leftAngle = targetAngle - 0.85;
+              const rightAngle = targetAngle + 0.85;
+              const leftClear = hasLineOfSight(
+                cop.x, cop.y,
+                cop.x + Math.cos(leftAngle) * lookAhead,
+                cop.y + Math.sin(leftAngle) * lookAhead
+              );
+              targetAngle = leftClear ? leftAngle : rightAngle;
+            }
+
+            const turnRate = cop.type === 'car' ? 4.4 : 6.2;
+            cop.angle += normalizeAngle(targetAngle - cop.angle) * Math.min(1, turnRate * dt);
+
+            cop.x += Math.cos(cop.angle) * speed * dt;
+            cop.y += Math.sin(cop.angle) * speed * dt;
+            resolveCircleBuildingCollisions(cop, cop.type === 'car' ? 20 : 14);
+
+            // Check if cop caught the player!
+            const catchRadius = (cop.type === 'car' ? 23 : 16) + CONFIG.PLAYER_RADIUS;
+            if (distToPlayer < catchRadius) {
+              handlePlayerBusted();
+              return;
+            }
+          } else {
+            // Normal Street Patrol
+            cop.alerted = false;
+            cop.turnTimer -= dt;
+            if (cop.turnTimer <= 0) {
+              cop.turnTimer = 2.0 + Math.random() * 3.0;
+              const turns = [-Math.PI / 2, 0, Math.PI / 2];
+              cop.angle = normalizeAngle(cop.angle + turns[Math.floor(Math.random() * turns.length)]);
+            }
+
+            const nextX = cop.x + Math.cos(cop.angle) * cop.patrolSpeed * dt;
+            const nextY = cop.y + Math.sin(cop.angle) * cop.patrolSpeed * dt;
+
+            // Bounce/turn if hitting edge or building
+            if (
+              nextX < 60 || nextX > CONFIG.WORLD_WIDTH - 60 ||
+              nextY < 60 || nextY > CONFIG.WORLD_HEIGHT - 60 ||
+              !hasLineOfSight(cop.x, cop.y, nextX + Math.cos(cop.angle) * 24, nextY + Math.sin(cop.angle) * 24)
+            ) {
+              cop.angle = normalizeAngle(cop.angle + Math.PI / 2);
+            } else {
+              cop.x = nextX;
+              cop.y = nextY;
+            }
+            resolveCircleBuildingCollisions(cop, cop.type === 'car' ? 20 : 14);
+          }
+        }
+
+        // --- E. Wanted Evade / Cooldown Logic ---
+        let isEvading = false;
+        if (player.wantedLevel > 0) {
+          if (anyCopSeesPlayer) {
+            player.evadeTimer = 0;
+            isEvading = false;
+          } else {
+            isEvading = true;
+            player.evadeTimer += dt;
+            if (player.evadeTimer >= CONFIG.EVADE_DURATION) {
+              const escapeBonus = player.wantedLevel * 300;
+              player.score += escapeBonus;
+              showToast(`HEAT LOST! ESCAPE BONUS +${escapeBonus} PTS`, 'info');
+              player.wantedLevel = 0;
+              player.evadeTimer = 0;
+              isEvading = false;
+
+              // Remove extra reinforcement cops and calm remaining patrols
+              world.cops = world.cops.filter(c => !c.isReinforcement);
+              world.cops.forEach(c => (c.alerted = false));
+            }
+          }
+        }
+
+        // Update Siren Screen Glow & Sound
+        if (player.wantedLevel > 0) {
+          const pulse = 0.45 + 0.35 * Math.sin(performance.now() * 0.012);
+          sirenOverlay.style.opacity = isEvading ? '0.2' : String(pulse);
+        } else {
+          sirenOverlay.style.opacity = '0';
+        }
+
+        sound.update(dt, player.isSpraying, player.wantedLevel, isEvading);
+        updateWantedHUD(isEvading);
+
+        // Update Score & Tags HUD
+        hudScore.textContent = player.score.toLocaleString();
+        hudTags.textContent = `${player.tagsCompleted} / ${world.graffitiSpots.length}`;
+
+        // --- F. Smooth Camera Follow ---
+        const targetCamX = player.x - canvas.width / 2;
+        const targetCamY = player.y - canvas.height / 2;
+        camera.x += (targetCamX - camera.x) * Math.min(1, 10 * dt);
+        camera.y += (targetCamY - camera.y) * Math.min(1, 10 * dt);
+        camera.x = Math.max(0, Math.min(CONFIG.WORLD_WIDTH - canvas.width, camera.x));
+        camera.y = Math.max(0, Math.min(CONFIG.WORLD_HEIGHT - canvas.height, camera.y));
+      }
+
+      function handlePlayerBusted() {
+        gameState = 'BUSTED';
+        player.isSpraying = false;
+        sound.update(0, false, 0, false);
+        sound.playBusted();
+        sirenOverlay.style.opacity = '0';
+
+        document.getElementById('end-score').textContent = player.score.toLocaleString();
+        document.getElementById('end-tags').textContent = player.tagsCompleted;
+        document.getElementById('end-stars').textContent = `${player.maxWantedReached} ★`;
+        document.getElementById('busted-reason').textContent =
+          `You were caught during a ${player.wantedLevel}-Star police pursuit!`;
+
+        bustedScreen.classList.remove('hidden');
+      }
+
+      // ==========================================================================
+      // 10. RENDERING ENGINE (CITY, BUILDINGS, GRAFFITI, COPS, PLAYER, MINIMAP)
+      // ==========================================================================
+      function render() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        ctx.save();
+        ctx.translate(-Math.floor(camera.x), -Math.floor(camera.y));
+
+        // 1. Asphalt Road Base
+        ctx.fillStyle = '#181d27';
+        ctx.fillRect(0, 0, CONFIG.WORLD_WIDTH, CONFIG.WORLD_HEIGHT);
+
+        // 2. Road Dashed Centerlines
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.24)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([22, 22]);
+        world.roadCentersX.forEach(rx => {
+          ctx.beginPath();
+          ctx.moveTo(rx, 0);
+          ctx.lineTo(rx, CONFIG.WORLD_HEIGHT);
+          ctx.stroke();
+        });
+        world.roadCentersY.forEach(ry => {
+          ctx.beginPath();
+          ctx.moveTo(0, ry);
+          ctx.lineTo(CONFIG.WORLD_WIDTH, ry);
+          ctx.stroke();
+        });
+        ctx.setLineDash([]);
+
+        // 3. City Blocks (Sidewalks + Alleyway Concrete)
+        const step = CONFIG.BLOCK_SIZE + CONFIG.ROAD_WIDTH;
+        const cols = Math.floor((CONFIG.WORLD_WIDTH - CONFIG.ROAD_WIDTH) / step);
+        const rows = Math.floor((CONFIG.WORLD_HEIGHT - CONFIG.ROAD_WIDTH) / step);
+
+        for (let c = 0; c < cols; c++) {
+          for (let r = 0; r < rows; r++) {
+            const sx = CONFIG.ROAD_WIDTH + c * step;
+            const sy = CONFIG.ROAD_WIDTH + r * step;
+            // Sidewalk outer slab
+            ctx.fillStyle = '#2c3545';
+            ctx.fillRect(sx, sy, CONFIG.BLOCK_SIZE, CONFIG.BLOCK_SIZE);
+            ctx.strokeStyle = '#3b475c';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(sx + 1, sy + 1, CONFIG.BLOCK_SIZE - 2, CONFIG.BLOCK_SIZE - 2);
+
+            // Inner alley ground
+            ctx.fillStyle = '#202734';
+            ctx.fillRect(
+              sx + CONFIG.SIDEWALK_WIDTH,
+              sy + CONFIG.SIDEWALK_WIDTH,
+              CONFIG.BLOCK_SIZE - CONFIG.SIDEWALK_WIDTH * 2,
+              CONFIG.BLOCK_SIZE - CONFIG.SIDEWALK_WIDTH * 2
+            );
+          }
+        }
+
+        // 4. Urban Parks
+        world.parks.forEach(p => {
+          ctx.fillStyle = '#143829';
+          ctx.fillRect(p.x, p.y, p.w, p.h);
+          ctx.strokeStyle = '#1f543e';
+          ctx.lineWidth = 4;
+          ctx.strokeRect(p.x + 6, p.y + 6, p.w - 12, p.h - 12);
+
+          // Decorative park trees
+          ctx.fillStyle = '#1c4d38';
+          for (let tx = p.x + 48; tx < p.x + p.w - 30; tx += 85) {
+            for (let ty = p.y + 48; ty < p.y + p.h - 30; ty += 85) {
+              ctx.beginPath();
+              ctx.arc(tx, ty, 20, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        });
+
+        // 5. Buildings & Rooftops
+        world.buildings.forEach(b => {
+          // Drop shadow
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+          ctx.fillRect(b.x + 10, b.y + 12, b.w, b.h);
+
+          // Building main rooftop
+          ctx.fillStyle = b.palette.base;
+          ctx.fillRect(b.x, b.y, b.w, b.h);
+
+          // Inner roof ledge
+          ctx.strokeStyle = b.palette.trim;
+          ctx.lineWidth = 5;
+          ctx.strokeRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8);
+
+          // Rooftop AC units
+          b.props.forEach(pr => {
+            ctx.fillStyle = b.palette.ac;
+            ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
+            ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(pr.x, pr.y, pr.w, pr.h);
+          });
+        });
+
+        // 6. Graffiti Spots & Painted Murals
+        const pulse = 0.55 + 0.45 * Math.sin(performance.now() * 0.006);
+        world.graffitiSpots.forEach(spot => {
+          // Wall strip backing
+          ctx.lineCap = 'round';
+          ctx.lineWidth = 9;
+          ctx.strokeStyle = spot.completed ? '#0f172a' : `rgba(56, 189, 248, ${0.25 + pulse * 0.35})`;
+          ctx.beginPath();
+          ctx.moveTo(spot.x1 + spot.nx * 3, spot.y1 + spot.ny * 3);
+          ctx.lineTo(spot.x2 + spot.nx * 3, spot.y2 + spot.ny * 3);
+          ctx.stroke();
+
+          // Render painted graffiti art proportional to spot.progress
+          if (spot.progress > 0) {
+            const curX2 = spot.x1 + (spot.x2 - spot.x1) * spot.progress;
+            const curY2 = spot.y1 + (spot.y2 - spot.y1) * spot.progress;
+
+            // Outer neon glow stroke
+            ctx.lineWidth = 12;
+            ctx.strokeStyle = spot.colorScheme.secondary;
+            ctx.beginPath();
+            ctx.moveTo(spot.x1 + spot.nx * 4, spot.y1 + spot.ny * 4);
+            ctx.lineTo(curX2 + spot.nx * 4, curY2 + spot.ny * 4);
+            ctx.stroke();
+
+            // Core wildstyle color stroke
+            ctx.lineWidth = 7;
+            ctx.strokeStyle = spot.colorScheme.primary;
+            ctx.beginPath();
+            ctx.moveTo(spot.x1 + spot.nx * 4, spot.y1 + spot.ny * 4);
+            ctx.lineTo(curX2 + spot.nx * 4, curY2 + spot.ny * 4);
+            ctx.stroke();
+
+            // Bubble/crown accents along the mural
+            spot.artSeed.forEach((blob, idx) => {
+              if (blob.t <= spot.progress) {
+                const bx = spot.x1 + (spot.x2 - spot.x1) * blob.t + spot.nx * 5;
+                const by = spot.y1 + (spot.y2 - spot.y1) * blob.t + spot.ny * 5;
+                ctx.fillStyle = idx % 2 === 0 ? spot.colorScheme.accent : spot.colorScheme.secondary;
+                ctx.beginPath();
+                ctx.arc(bx, by, blob.r * 0.55, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            });
+          } else {
+            // Unpainted target indicator icon
+            ctx.fillStyle = `rgba(224, 242, 254, ${0.5 + pulse * 0.5})`;
+            ctx.beginPath();
+            ctx.arc(spot.cx + spot.nx * 10, spot.cy + spot.ny * 10, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+
+        // 7. Police Vision Cones & Units
+        world.cops.forEach(cop => {
+          // FOV Vision Cone
+          const grad = ctx.createRadialGradient(cop.x, cop.y, 10, cop.x, cop.y, cop.fovRange);
+          if (cop.alerted) {
+            grad.addColorStop(0, 'rgba(239, 68, 68, 0.34)');
+            grad.addColorStop(1, 'rgba(239, 68, 68, 0.0)');
+          } else {
+            grad.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+            grad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+          }
+
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(cop.x, cop.y);
+          ctx.arc(cop.x, cop.y, cop.fovRange, cop.angle - cop.fovAngle, cop.angle + cop.fovAngle);
+          ctx.closePath();
+          ctx.fill();
+
+          // Render Cop Car or Foot Officer
+          ctx.save();
+          ctx.translate(cop.x, cop.y);
+          ctx.rotate(cop.angle);
+
+          if (cop.type === 'car') {
+            // Police Cruiser Body
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.roundRect(-22, -12, 44, 24, 5);
+            ctx.fill();
+
+            // White cruiser doors/hood
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillRect(-8, -11, 16, 22);
+
+            // Flashing Red & Blue Lightbar
+            const flash = Math.sin(cop.sirenFlash) > 0;
+            ctx.fillStyle = flash ? '#ef4444' : '#3b82f6';
+            ctx.fillRect(-3, -10, 6, 10);
+            ctx.fillStyle = flash ? '#3b82f6' : '#ef4444';
+            ctx.fillRect(-3, 0, 6, 10);
+
+            if (cop.alerted || player.wantedLevel > 0) {
+              ctx.shadowBlur = 18;
+              ctx.shadowColor = flash ? '#ef4444' : '#3b82f6';
+              ctx.fillRect(-3, -10, 6, 20);
+              ctx.shadowBlur = 0;
+            }
+          } else {
+            // Foot Officer / SWAT
+            ctx.fillStyle = cop.type === 'swat' ? '#1e293b' : '#1d4ed8';
+            ctx.beginPath();
+            ctx.arc(0, 0, 13, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#93c5fd';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Police Cap Visor
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.arc(5, 0, 7, -Math.PI / 2, Math.PI / 2);
+            ctx.fill();
+          }
+          ctx.restore();
+
+          // "!" Alert Indicator above alerted cops
+          if (cop.alerted) {
+            ctx.fillStyle = '#ef4444';
+            ctx.font = '900 18px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('!', cop.x, cop.y - 22);
+          }
+        });
+
+        // 8. Spray Mist Particles
+        world.particles.forEach(pt => {
+          ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+        // 9. Street Artist Player Character
+        ctx.save();
+        ctx.translate(player.x, player.y);
+
+        // Sprint speed aura ring
+        if (player.isSprinting) {
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, CONFIG.PLAYER_RADIUS + 6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        ctx.rotate(player.angle);
+
+        // Backpack
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.roundRect(-14, -9, 9, 18, 3);
+        ctx.fill();
+
+        // Hoodie / Body
+        const activeColor = SPRAY_COLORS[selectedColorIdx].primary;
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(0, 0, CONFIG.PLAYER_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = activeColor;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        // Spray Can in Hand
+        ctx.fillStyle = activeColor;
+        ctx.beginPath();
+        ctx.arc(14, 7, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Cap / Head
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(2, 0, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        // 10. Streetlamp Warm Glows
+        world.streetLamps.forEach(lamp => {
+          if (
+            lamp.x < camera.x - 100 || lamp.x > camera.x + canvas.width + 100 ||
+            lamp.y < camera.y - 100 || lamp.y > camera.y + canvas.height + 100
+          ) return;
+
+          const lampGrad = ctx.createRadialGradient(lamp.x, lamp.y, 2, lamp.x, lamp.y, 68);
+          lampGrad.addColorStop(0, 'rgba(253, 224, 71, 0.25)');
+          lampGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+          ctx.fillStyle = lampGrad;
+          ctx.beginPath();
+          ctx.arc(lamp.x, lamp.y, 68, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(lamp.x, lamp.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        });
+
+        ctx.restore();
+
+        // 11. Render Top-Right Radar Minimap
+        renderMinimap();
+      }
+
+      function renderMinimap() {
+        const mw = minimapCanvas.width;
+        const mh = minimapCanvas.height;
+        const scale = mw / CONFIG.WORLD_WIDTH;
+
+        mctx.fillStyle = '#0f172a';
+        mctx.fillRect(0, 0, mw, mh);
+
+        // Parks
+        mctx.fillStyle = '#14532d';
+        world.parks.forEach(p => {
+          mctx.fillRect(p.x * scale, p.y * scale, p.w * scale, p.h * scale);
+        });
+
+        // Buildings
+        mctx.fillStyle = '#334155';
+        world.buildings.forEach(b => {
+          mctx.fillRect(b.x * scale, b.y * scale, b.w * scale, b.h * scale);
+        });
+
+        // Graffiti Spots (Cyan = Available, Green = Tagged)
+        world.graffitiSpots.forEach(s => {
+          mctx.fillStyle = s.completed ? '#10b981' : '#38bdf8';
+          mctx.fillRect(s.cx * scale - 1.5, s.cy * scale - 1.5, 3, 3);
+        });
+
+        // Police Units (Red/Blue dots)
+        world.cops.forEach(c => {
+          mctx.fillStyle = c.alerted ? '#ef4444' : '#60a5fa';
+          mctx.beginPath();
+          mctx.arc(c.x * scale, c.y * scale, c.alerted ? 2.8 : 2, 0, Math.PI * 2);
+          mctx.fill();
+        });
+
+        // Player Dot
+        mctx.fillStyle = '#fbbf24';
+        mctx.beginPath();
+        mctx.arc(player.x * scale, player.y * scale, 3.5, 0, Math.PI * 2);
+        mctx.fill();
+      }
+
+      // ==========================================================================
+      // 11. MAIN ANIMATION LOOP & INPUT LISTENERS
+      // ==========================================================================
+      function gameLoop(timestamp) {
+        if (!lastTimestamp) lastTimestamp = timestamp;
+        const dt = Math.min(0.05, (timestamp - lastTimestamp) / 1000);
+        lastTimestamp = timestamp;
+
+        update(dt);
+        render();
+        requestAnimationFrame(gameLoop);
+      }
+
+      window.addEventListener('keydown', (e) => {
+        keys[e.code] = true;
+
+        // Prevent Space/Arrow scrolling
+        if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+          e.preventDefault();
+        }
+
+        // Cycle spray paint colors with Q or 1–5
+        if (gameState === 'PLAYING') {
+          if (e.code === 'KeyQ') selectColor(selectedColorIdx + 1);
+          if (e.code === 'Digit1') selectColor(0);
+          if (e.code === 'Digit2') selectColor(1);
+          if (e.code === 'Digit3') selectColor(2);
+          if (e.code === 'Digit4') selectColor(3);
+          if (e.code === 'Digit5') selectColor(4);
+        }
+      });
+
+      window.addEventListener('keyup', (e) => {
+        keys[e.code] = false;
+      });
+
+      function startNewGame() {
+        sound.init();
+        generateCity();
+        buildSwatchPalette();
+        startScreen.classList.add('hidden');
+        bustedScreen.classList.add('hidden');
+        gameState = 'PLAYING';
+        showToast('Tag the glowing walls — watch out for cops!', 'info');
+      }
+
+      btnStart.addEventListener('click', startNewGame);
+      btnRestart.addEventListener('click', startNewGame);
+
+      btnSound.addEventListener('click', () => {
+        sound.init();
+        const isMuted = sound.toggleMute();
+        btnSound.textContent = isMuted ? '🔇 Sound: OFF' : '🔊 Sound: ON';
+      });
+
+      // One-click offline HTML download button
+      btnDownload.addEventListener('click', () => {
+        const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+        const blob = new Blob([htmlContent], { type: 'text/html' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'street-canvas-wanted-offline.html';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Saved HTML file for offline play!', 'success');
+      });
+
+      // Initialize background preview world on window load
+      window.onload = function () {
+        generateCity();
+        buildSwatchPalette();
+        camera.x = player.x - canvas.width / 2;
+        camera.y = player.y - canvas.height / 2;
+        requestAnimationFrame(gameLoop);
+      };
+    })();
+  </script>
+
+</body></html>
